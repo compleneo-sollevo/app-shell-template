@@ -1,0 +1,75 @@
+services:
+  db:
+    image: postgres:17
+    container_name: appshell-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-appshell_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-appshell_dev_password}
+      POSTGRES_DB: ${POSTGRES_DB:-appshell}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-appshell_user} -d ${POSTGRES_DB:-appshell}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: appshell-backend
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-appshell_user}:${POSTGRES_PASSWORD:-appshell_dev_password}@db:5432/${POSTGRES_DB:-appshell}
+      SECRET_KEY: ${SECRET_KEY:-dev-secret-change-in-production}
+      ENVIRONMENT: ${ENVIRONMENT:-development}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://appshell.localhost}
+    volumes:
+      - ./backend/src:/app/src
+    command: >
+      sh -c "alembic upgrade head &&
+             uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload --reload-dir /app/src"
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - default
+      - traefik
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=traefik"
+      - "traefik.http.routers.appshell-backend.rule=Host(`appshell-api.localhost`)"
+      - "traefik.http.routers.appshell-backend.entrypoints=web"
+      - "traefik.http.services.appshell-backend.loadbalancer.server.port=8000"
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      target: runner
+      args:
+        NEXT_PUBLIC_API_URL: http://appshell-api.localhost
+    container_name: appshell-frontend
+    restart: unless-stopped
+    depends_on:
+      - backend
+    networks:
+      - default
+      - traefik
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=traefik"
+      - "traefik.http.routers.appshell-frontend.rule=Host(`appshell.localhost`)"
+      - "traefik.http.routers.appshell-frontend.entrypoints=web"
+      - "traefik.http.services.appshell-frontend.loadbalancer.server.port=3000"
+
+volumes:
+  postgres_data:
+
+networks:
+  traefik:
+    external: true
